@@ -59,6 +59,8 @@ const SYNC_STATUS_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const HEAD_BLOCK_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const BUILDER_INDEX_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const BUILDER_INDEX_MISSING_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+/// Re-reads our builder balance, which trustless payments draw down.
+const BUILDER_BALANCE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Slot event stored in SharedVector and broadcast via spine.
 #[derive(Clone, Debug)]
@@ -714,6 +716,9 @@ impl Tile<HelixSpine> for HousekeeperTile {
                     self.gloas_builder_identity.set_builder_index(
                         (builder.status == BuilderStatus::Active).then_some(builder.index),
                     );
+                    self.gloas_builder_identity
+                        .set_balance_gwei(builder.builder.map_or(0, |record| record.balance));
+                    self.builder_index_next = Instant::now() + BUILDER_BALANCE_REFRESH_INTERVAL;
                 }
                 Ok(None) => {
                     warn!("relay key is not in the Gloas builder registry");
@@ -725,7 +730,6 @@ impl Tile<HelixSpine> for HousekeeperTile {
             }
         }
         if self.builder_index_fetch.is_none() &&
-            self.builder_status != Some(BuilderStatus::Active) &&
             Instant::now() >= self.builder_index_next &&
             self.chain_head.chain_info().fork_at_slot(self.chain_head.head()) == ForkName::Gloas &&
             let Some(c) = self.beacon_client.beacon_clients_by_last_response().next() &&

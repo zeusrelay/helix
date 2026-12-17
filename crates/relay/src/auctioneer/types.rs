@@ -345,6 +345,8 @@ pub struct GloasPayload {
     /// Relay receive time of the submission, or of a merge's base.
     pub receive_ns: u64,
     pub fee_recipient: Address,
+    /// Enshrined `value` of a trustless bid, 0 for a trusted one.
+    pub trustless_value_gwei: u64,
 }
 
 impl GloasPayload {
@@ -362,7 +364,7 @@ impl GloasPayload {
         // the proposer in-block, and consensus pays any enshrined amount to whatever
         // this names. Announcing the coinbase names the builder.
         let bid = submission.unsigned_bid(fee_recipient, value, execution_payment);
-        Self { submission, bid, receive_ns, fee_recipient }
+        Self { submission, bid, receive_ns, fee_recipient, trustless_value_gwei: value }
     }
 
     /// See [`PayloadEntry::matches_bid_trace`].

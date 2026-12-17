@@ -149,6 +149,9 @@ pub struct Context<B: BidAdjustor> {
     pub beacon_addrs: Vec<Option<SocketAddr>>,
     pub reveals: Vec<EnvelopeReveal>,
     pub seen_blocks: SeenBlocks,
+    /// `(slot, gwei)` of blocks that named a trustless bid of ours: consensus holds these
+    /// against our balance as pending payments until they are withdrawn.
+    pub trustless_committed: std::collections::VecDeque<(u64, u64)>,
 }
 
 const EXPECTED_PAYLOADS_PER_SLOT: usize = 5000;
@@ -242,6 +245,7 @@ impl<B: BidAdjustor> Context<B> {
             reveals: Vec::new(),
             beacon_client,
             seen_blocks: SeenBlocks::default(),
+            trustless_committed: Default::default(),
         }
     }
 

@@ -12,12 +12,18 @@ const UNRESOLVED_BUILDER_INDEX: u64 = u64::MAX;
 // TODO(gloas): support external builder-signed bids/envelopes; see gattaca-com/helix#489 step 5.
 pub struct GloasBuilderIdentity {
     builder_index: AtomicU64,
+    /// Beacon builder balance in gwei, 0 until read. Backs trustless bids.
+    balance_gwei: AtomicU64,
     pub keypair: BlsKeypair,
 }
 
 impl GloasBuilderIdentity {
     pub fn new(keypair: BlsKeypair) -> Self {
-        Self { builder_index: AtomicU64::new(UNRESOLVED_BUILDER_INDEX), keypair }
+        Self {
+            builder_index: AtomicU64::new(UNRESOLVED_BUILDER_INDEX),
+            balance_gwei: AtomicU64::new(0),
+            keypair,
+        }
     }
 
     pub fn builder_index(&self) -> Option<u64> {
@@ -27,6 +33,14 @@ impl GloasBuilderIdentity {
 
     pub fn set_builder_index(&self, index: Option<u64>) {
         self.builder_index.store(index.unwrap_or(UNRESOLVED_BUILDER_INDEX), Ordering::Relaxed);
+    }
+
+    pub fn balance_gwei(&self) -> u64 {
+        self.balance_gwei.load(Ordering::Relaxed)
+    }
+
+    pub fn set_balance_gwei(&self, balance: u64) {
+        self.balance_gwei.store(balance, Ordering::Relaxed);
     }
 
     /// Signs under `DOMAIN_BEACON_BUILDER`, not `ChainInfo::builder_domain`, per

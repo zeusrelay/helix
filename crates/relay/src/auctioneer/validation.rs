@@ -9,6 +9,11 @@ use crate::auctioneer::{
     types::{SlotData, SubmissionData, execution_payment_gwei},
 };
 
+/// Consensus `MIN_DEPOSIT_AMOUNT`, which a builder's balance must keep above any bid.
+const MIN_DEPOSIT_AMOUNT_GWEI: u64 = 1_000_000_000;
+/// Four epochs, twice the two that consensus keeps a payment pending.
+pub(crate) const TRUSTLESS_COMMITMENT_SLOTS: u64 = 128;
+
 impl<B: BidAdjustor> Context<B> {
     /// Whether a Gloas bid is signed trustless: trustless bids are configured and the bid is
     /// above the proposer's `max_execution_payment`, compared in whole gwei as the builder does.
@@ -18,6 +23,24 @@ impl<B: BidAdjustor> Context<B> {
             self.builder_preferences
                 .max_execution_payment(&bid_trace.proposer_pubkey, bid_trace.slot)
                 .is_some_and(|max| execution_payment_gwei(bid_trace.value) > max)
+    }
+
+    /// What our balance can still back, per `can_builder_cover_bid`: the balance less
+    /// `MIN_DEPOSIT_AMOUNT` and pending payments. Ours are counted for
+    /// `TRUSTLESS_COMMITMENT_SLOTS` after the block whatever the balance read says, so a
+    /// payment already taken off the balance can count twice, never zero times within that.
+    pub fn trustless_room_gwei(&self) -> u64 {
+        let now = self.bid_slot.as_u64();
+        let committed: u64 = self
+            .trustless_committed
+            .iter()
+            .filter(|(slot, _)| slot + TRUSTLESS_COMMITMENT_SLOTS > now)
+            .map(|(_, gwei)| gwei)
+            .sum();
+        self.gloas_builder_identity
+            .balance_gwei()
+            .saturating_sub(MIN_DEPOSIT_AMOUNT_GWEI)
+            .saturating_sub(committed)
     }
 
     #[timed]
@@ -144,13 +167,15 @@ impl<B: BidAdjustor> Context<B> {
             let got = execution_payment_gwei(bid_trace.value);
             if got > max {
                 // Above the proposer's limit only a trustless bid can go, up to our cap.
-                match &self.config.gloas_trustless {
-                    Some(trustless) if got <= trustless.max_value_gwei => {}
-                    Some(trustless) => {
-                        return Err(BlockValidationError::ExecutionPaymentAboveMax {
-                            got,
-                            max: trustless.max_value_gwei,
-                        });
+                match self.config.gloas_trustless.as_ref().map(|t| t.max_value_gwei) {
+                    Some(cap) => {
+                        let room = cap.min(self.trustless_room_gwei());
+                        if got > room {
+                            return Err(BlockValidationError::ExecutionPaymentAboveMax {
+                                got,
+                                max: room,
+                            });
+                        }
                     }
                     None => return Err(BlockValidationError::ExecutionPaymentAboveMax { got, max }),
                 }

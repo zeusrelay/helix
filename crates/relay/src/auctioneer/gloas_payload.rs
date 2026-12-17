@@ -29,11 +29,34 @@ const PUBLISH_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 impl<B: BidAdjustor> Context<B> {
     pub(super) fn handle_gloas_block(&mut self, slot: Slot, seen: SeenBlock) {
         match self.seen_blocks.record(slot, seen) {
-            Recorded::New => info!(%slot, ?seen, "seen a gloas block"),
+            Recorded::New => {
+                info!(%slot, ?seen, "seen a gloas block");
+                self.note_trustless_commitment(slot, seen);
+            }
             Recorded::Repeat => {}
             Recorded::Late => {
                 warn!(%slot, ?seen, "gloas block arrived after the attestation deadline")
             }
+        }
+    }
+
+    /// A block naming our trustless bid commits our balance whether or not we reveal.
+    fn note_trustless_commitment(&mut self, slot: Slot, seen: SeenBlock) {
+        if self.gloas_builder_identity.builder_index() != Some(seen.bid_builder_index) {
+            return;
+        }
+        let Some(entry) = self.gloas_payloads.get_for_reveal(&seen.bid_block_hash) else {
+            return;
+        };
+        if entry.trustless_value_gwei > 0 {
+            info!(%slot, value_gwei = entry.trustless_value_gwei, "a block named our trustless bid");
+            self.trustless_committed.push_back((slot.as_u64(), entry.trustless_value_gwei));
+        }
+        let now = slot.as_u64();
+        while self.trustless_committed.front().is_some_and(|(committed, _)| {
+            committed + super::validation::TRUSTLESS_COMMITMENT_SLOTS <= now
+        }) {
+            self.trustless_committed.pop_front();
         }
     }
 
