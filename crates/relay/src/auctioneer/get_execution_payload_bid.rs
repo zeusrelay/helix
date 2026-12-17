@@ -231,6 +231,7 @@ mod tests {
             .unwrap(),
             fee_recipient,
             0,
+            false,
         )
     }
 
@@ -267,6 +268,53 @@ mod tests {
                 .signature
                 .verify(&identity.keypair.pk, signed_bid.message.signing_root(domain))
         );
+    }
+
+    #[test]
+    fn a_trustless_bid_carries_the_enshrined_value() {
+        let chain_info = ChainInfo::default();
+        let fee_recipient = alloy_primitives::Address::repeat_byte(0x44);
+        let trusted = gloas_payload(
+            B256::repeat_byte(0x99),
+            B256::repeat_byte(0x11),
+            B256::repeat_byte(0x22),
+            42_000_000_999,
+            fee_recipient,
+        );
+        let entry = GloasPayload::new(trusted.submission.clone(), fee_recipient, 0, true);
+        let identity = bid_identity(7);
+
+        let signed_bid = <helix_types::SignedExecutionPayloadBid as ssz::Decode>::from_ssz_bytes(
+            &identity.sign_bid(&entry.bid, &chain_info).unwrap(),
+        )
+        .expect("the signed bid decodes as the consensus type");
+
+        assert_eq!(signed_bid.message.value, 42, "consensus pays the proposer, in whole gwei");
+        assert_eq!(signed_bid.message.execution_payment, 0, "nothing is owed in-block");
+        assert_eq!(signed_bid.message.fee_recipient, fee_recipient, "the proposer is paid here");
+    }
+
+    #[test]
+    fn the_simulated_copy_names_the_recovery_address() {
+        let fee_recipient = alloy_primitives::Address::repeat_byte(0x44);
+        let recovery = alloy_primitives::Address::repeat_byte(0x6a);
+        let entry = gloas_payload(
+            B256::repeat_byte(0x99),
+            B256::repeat_byte(0x11),
+            B256::repeat_byte(0x22),
+            1,
+            fee_recipient,
+        );
+        let copy = entry.submission.with_payment_recipient(recovery);
+        let decoded =
+            helix_types::GloasBidSubmission::from_ssz_bytes(copy.as_bytes().clone()).unwrap();
+
+        assert_eq!(copy.bid_trace().proposer_fee_recipient, recovery);
+        assert_eq!(decoded.bid_trace().proposer_fee_recipient, recovery, "the bytes say so too");
+        let mut expected = entry.submission.bid_trace().clone();
+        expected.proposer_fee_recipient = recovery;
+        assert_eq!(decoded.bid_trace(), &expected, "nothing else changes");
+        assert_eq!(decoded.execution_payload(), entry.submission.execution_payload());
     }
 
     #[test]

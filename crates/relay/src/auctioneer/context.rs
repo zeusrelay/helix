@@ -465,7 +465,7 @@ impl<B: BidAdjustor> Context<B> {
                 warn!(%block_hash, "failed to prepare merged gloas payload for storage");
                 return false;
             };
-            let merged = GloasPayload::new(merged, base.fee_recipient, base.receive_ns);
+            let merged = GloasPayload::new(merged, base.fee_recipient, base.receive_ns, false);
             self.gloas_payloads.insert(block_hash, merged);
             return true;
         }

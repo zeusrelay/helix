@@ -201,7 +201,7 @@ impl<B: BidAdjustor> Context<B> {
             registered_gas_limit: slot_data.registration_data.entry.registration.message.gas_limit,
             parent_beacon_block_root: payload_attributes.parent_root(),
             inclusion_list: slot_data.il.clone().unwrap_or_default(),
-            submission: submission.clone(),
+            submission: self.sim_submission(&submission),
             tx_root: maybe_tx_root,
             version,
             trace,
@@ -237,7 +237,9 @@ impl<B: BidAdjustor> Context<B> {
             SignedBidSubmission::Gloas(submission) => {
                 let fee_recipient =
                     slot_data.registration_data.entry.registration.message.fee_recipient;
-                let entry = GloasPayload::new(submission, fee_recipient, trace.receive_ns.0);
+                let trustless = self.is_trustless(submission.bid_trace());
+                let entry =
+                    GloasPayload::new(submission, fee_recipient, trace.receive_ns.0, trustless);
                 self.record_submission(
                     SignedBidSubmission::Gloas(entry.submission.clone()),
                     trace,
@@ -254,6 +256,19 @@ impl<B: BidAdjustor> Context<B> {
                         .insert((submission_id, block_hash), QuarantinedPayload::Gloas(entry));
                 }
             }
+        }
+    }
+
+    /// What the simulator checks: a trustless block must pay the recovery address, so that
+    /// stands in for the proposer's fee recipient.
+    fn sim_submission(&self, submission: &SignedBidSubmission) -> SignedBidSubmission {
+        match (submission, &self.config.gloas_trustless) {
+            (SignedBidSubmission::Gloas(gloas), Some(trustless))
+                if self.is_trustless(gloas.bid_trace()) =>
+            {
+                SignedBidSubmission::Gloas(gloas.with_payment_recipient(trustless.recovery_address))
+            }
+            _ => submission.clone(),
         }
     }
 

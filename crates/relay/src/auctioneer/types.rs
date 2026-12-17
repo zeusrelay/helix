@@ -348,13 +348,20 @@ pub struct GloasPayload {
 }
 
 impl GloasPayload {
-    pub fn new(submission: GloasBidSubmission, fee_recipient: Address, receive_ns: u64) -> Self {
-        // The proposer is paid in-block, so the enshrined `value` stays 0.
-        let execution_payment = execution_payment_gwei(submission.bid_trace().value);
+    /// `trustless` signs the bid with the enshrined `value`, paid from our builder balance;
+    /// otherwise the proposer is paid in-block and the enshrined `value` stays 0.
+    pub fn new(
+        submission: GloasBidSubmission,
+        fee_recipient: Address,
+        receive_ns: u64,
+        trustless: bool,
+    ) -> Self {
+        let amount = execution_payment_gwei(submission.bid_trace().value);
+        let (value, execution_payment) = if trustless { (amount, 0) } else { (0, amount) };
         // The proposer's, not the payload's: the builder keeps the coinbase and pays
         // the proposer in-block, and consensus pays any enshrined amount to whatever
         // this names. Announcing the coinbase names the builder.
-        let bid = submission.unsigned_bid(fee_recipient, execution_payment);
+        let bid = submission.unsigned_bid(fee_recipient, value, execution_payment);
         Self { submission, bid, receive_ns, fee_recipient }
     }
 

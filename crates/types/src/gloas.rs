@@ -107,6 +107,9 @@ fn invalid(what: &str) -> DecodeError {
     DecodeError::BytesInvalid(what.to_string())
 }
 
+/// `BidTrace.proposer_fee_recipient`: after slot, parent hash, block hash and two pubkeys.
+const FEE_RECIPIENT_OFFSET: usize = 8 + 32 + 32 + 48 + 48;
+
 #[derive(Clone, Debug)]
 pub struct GloasBidSubmission {
     pub message: GloasBidTrace,
@@ -149,6 +152,22 @@ impl GloasBidSubmission {
 
     pub fn as_bytes(&self) -> &Bytes {
         &self.bytes
+    }
+
+    /// This submission with `proposer_fee_recipient` replaced, for simulating a trustless bid:
+    /// its block pays `recipient`, and the proposer is paid on the beacon chain. The builder
+    /// signature no longer covers it, which the simulator does not check.
+    pub fn with_payment_recipient(&self, recipient: Address) -> Self {
+        let mut bytes = self.bytes.to_vec();
+        bytes[FEE_RECIPIENT_OFFSET..FEE_RECIPIENT_OFFSET + 20].copy_from_slice(recipient.as_slice());
+        let mut message = self.message.clone();
+        message.trace.proposer_fee_recipient = recipient;
+        Self {
+            message,
+            bytes: bytes.into(),
+            blobs_offset: self.blobs_offset,
+            requests_offset: self.requests_offset,
+        }
     }
 
     pub fn execution_payload(&self) -> &[u8] {
@@ -325,7 +344,7 @@ impl GloasBidSubmission {
         self.bundle_section(2)
     }
 
-    pub fn unsigned_bid(&self, fee_recipient: Address, execution_payment: u64) -> Vec<u8> {
+    pub fn unsigned_bid(&self, fee_recipient: Address, value: u64, execution_payment: u64) -> Vec<u8> {
         let payload = self.execution_payload();
         let commitments = self.commitments();
         let mut bid = Vec::with_capacity(BID_FIXED + commitments.len());
@@ -337,7 +356,7 @@ impl GloasBidSubmission {
         bid.extend_from_slice(&ExecutionPayloadView::gas_limit(payload).to_le_bytes());
         bid.extend_from_slice(&0u64.to_le_bytes());
         bid.extend_from_slice(&ExecutionPayloadView::slot_number(payload).to_le_bytes());
-        bid.extend_from_slice(&0u64.to_le_bytes());
+        bid.extend_from_slice(&value.to_le_bytes());
         bid.extend_from_slice(&execution_payment.to_le_bytes());
         bid.extend_from_slice(&(BID_FIXED as u32).to_le_bytes());
         bid.extend_from_slice(&ExecutionRequestsView::hash_tree_root(self.execution_requests()));

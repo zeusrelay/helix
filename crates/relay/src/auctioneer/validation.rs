@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use flux_profiler::timed;
 use helix_common::{BuilderInfo, ForkKey, PayloadAttributesUpdate, is_local_dev};
-use helix_types::{BlockValidationError, ForkName, Submission};
+use helix_types::{BidTrace, BlockValidationError, ForkName, Submission};
 
 use crate::auctioneer::{
     bid_adjustor::BidAdjustor,
@@ -10,6 +10,16 @@ use crate::auctioneer::{
 };
 
 impl<B: BidAdjustor> Context<B> {
+    /// Whether a Gloas bid is signed trustless: trustless bids are configured and the bid is
+    /// above the proposer's `max_execution_payment`, compared in whole gwei as the builder does.
+    /// Validation has already capped it.
+    pub fn is_trustless(&self, bid_trace: &BidTrace) -> bool {
+        self.config.gloas_trustless.is_some() &&
+            self.builder_preferences
+                .max_execution_payment(&bid_trace.proposer_pubkey, bid_trace.slot)
+                .is_some_and(|max| execution_payment_gwei(bid_trace.value) > max)
+    }
+
     #[timed]
     pub fn validate_submission<'a>(
         &mut self,
@@ -133,7 +143,17 @@ impl<B: BidAdjustor> Context<B> {
         {
             let got = execution_payment_gwei(bid_trace.value);
             if got > max {
-                return Err(BlockValidationError::ExecutionPaymentAboveMax { got, max });
+                // Above the proposer's limit only a trustless bid can go, up to our cap.
+                match &self.config.gloas_trustless {
+                    Some(trustless) if got <= trustless.max_value_gwei => {}
+                    Some(trustless) => {
+                        return Err(BlockValidationError::ExecutionPaymentAboveMax {
+                            got,
+                            max: trustless.max_value_gwei,
+                        });
+                    }
+                    None => return Err(BlockValidationError::ExecutionPaymentAboveMax { got, max }),
+                }
             }
         }
 

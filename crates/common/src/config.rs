@@ -104,6 +104,20 @@ pub struct RelayConfig {
     /// check and refuses delegated auths.
     #[serde(default)]
     pub request_auth_data: Vec<String>,
+    /// Gloas trustless bids. Unset, every bid is trusted: the enshrined `value` is 0 and the
+    /// block pays the proposer `execution_payment`.
+    #[serde(default)]
+    pub gloas_trustless: Option<GloasTrustlessConfig>,
+}
+
+/// A Gloas submission above the proposer's `max_execution_payment` is signed with the enshrined
+/// `value` instead, which consensus pays the proposer from this relay's beacon builder balance.
+/// The block must then pay `recovery_address` at least the bid, in place of the proposer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GloasTrustlessConfig {
+    pub recovery_address: Address,
+    /// Largest trustless bid, in gwei. Keep it under the builder balance that can cover a bid.
+    pub max_value_gwei: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -134,6 +148,23 @@ impl RelayConfig {
             !self.request_auth_data.iter().any(|data| data.contains(REQUEST_AUTH_DELEGATE)),
             "request_auth_data entries must not contain '{REQUEST_AUTH_DELEGATE}'"
         );
+        Ok(())
+    }
+
+    /// A merged block keeps its base's payment, which a trustless base sends to the recovery
+    /// address, so the two cannot be combined yet.
+    pub fn validate_gloas_trustless(&self) -> eyre::Result<()> {
+        if let Some(trustless) = &self.gloas_trustless {
+            ensure!(
+                !self.block_merging_config.is_enabled,
+                "gloas_trustless cannot be combined with block merging"
+            );
+            ensure!(trustless.max_value_gwei > 0, "gloas_trustless.max_value_gwei must be positive");
+            ensure!(
+                !trustless.recovery_address.is_zero(),
+                "gloas_trustless.recovery_address must be set"
+            );
+        }
         Ok(())
     }
 
@@ -203,6 +234,7 @@ impl RelayConfig {
             operator_config: None,
             blacklist_provider: None,
             request_auth_data: Vec::new(),
+            gloas_trustless: None,
         }
     }
 }
@@ -955,6 +987,26 @@ mod tests {
         assert_eq!(config.max_merged_bid_age_ms_for(Some("slow-builder")), 600);
         assert_eq!(config.max_merged_bid_age_ms_for(Some("other")), 250);
         assert_eq!(config.max_merged_bid_age_ms_for(None), 250);
+    }
+
+    #[test]
+    fn gloas_trustless_needs_a_recovery_address_a_cap_and_no_merging() {
+        let mut config = RelayConfig::empty_for_test();
+        assert!(config.validate_gloas_trustless().is_ok(), "unset is trusted-only");
+
+        let recovery_address = Address::repeat_byte(0x6a);
+        config.gloas_trustless = Some(GloasTrustlessConfig { recovery_address, max_value_gwei: 1 });
+        assert!(config.validate_gloas_trustless().is_ok());
+
+        config.block_merging_config.is_enabled = true;
+        assert!(config.validate_gloas_trustless().is_err(), "merging keeps the base's payment");
+        config.block_merging_config.is_enabled = false;
+
+        config.gloas_trustless = Some(GloasTrustlessConfig { recovery_address, max_value_gwei: 0 });
+        assert!(config.validate_gloas_trustless().is_err());
+        config.gloas_trustless =
+            Some(GloasTrustlessConfig { recovery_address: Address::ZERO, max_value_gwei: 1 });
+        assert!(config.validate_gloas_trustless().is_err());
     }
 
     #[test]
