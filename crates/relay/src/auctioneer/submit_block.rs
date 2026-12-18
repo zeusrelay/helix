@@ -74,6 +74,11 @@ impl<B: BidAdjustor> Context<B> {
 
         let version = submission_data.version;
         let is_pessimistic = submission_data.is_pessimistic;
+        // A trustless bid is paid from our builder balance, not backed by the builder's
+        // collateral, and its block must pay the recovery address: it is sorted only once the
+        // simulator has checked that, never optimistically.
+        let is_trustless = submission_data.submission.fork_name() == ForkName::Gloas &&
+            self.is_trustless(submission_data.submission.bid_trace());
         let bid_adjustment_data = submission_data.bid_adjustment_data.clone();
         let mut trace = submission_data.trace;
         let bid = Bid::from_submission_data(submission_data, payload_attributes.parent_root());
@@ -100,8 +105,9 @@ impl<B: BidAdjustor> Context<B> {
         let (optimistic_version, is_top_bid) = if self.sims.accept_optimistic() &&
             !self.failsafe_triggered.load(Ordering::Relaxed) &&
             is_trusted_claim &&
-            self.should_process_optimistically(
+            should_process_optimistically(
                 is_pessimistic,
+                is_trustless,
                 bid.value,
                 &builder_info,
                 slot_data,
@@ -237,9 +243,8 @@ impl<B: BidAdjustor> Context<B> {
             SignedBidSubmission::Gloas(submission) => {
                 let fee_recipient =
                     slot_data.registration_data.entry.registration.message.fee_recipient;
-                let trustless = self.is_trustless(submission.bid_trace());
                 let entry =
-                    GloasPayload::new(submission, fee_recipient, trace.receive_ns.0, trustless);
+                    GloasPayload::new(submission, fee_recipient, trace.receive_ns.0, is_trustless);
                 self.record_submission(
                     SignedBidSubmission::Gloas(entry.submission.clone()),
                     trace,
@@ -444,21 +449,6 @@ impl<B: BidAdjustor> Context<B> {
         }
     }
 
-    fn should_process_optimistically(
-        &self,
-        is_pessimistic: bool,
-        value: U256,
-        builder_info: &BuilderInfo,
-        slot_data: &SlotData,
-    ) -> bool {
-        !is_pessimistic &&
-            !slot_data.registration_data.entry.preferences.disable_optimistic &&
-            builder_info.is_optimistic &&
-            value <= builder_info.collateral &&
-            (!slot_data.registration_data.entry.preferences.filtering.is_regional() ||
-                builder_info.can_process_regional_slot_optimistically())
-    }
-
     #[timed]
     fn hydrate(
         &mut self,
@@ -511,9 +501,76 @@ fn sim_priority(is_top_bid: bool, is_optimistic: bool) -> SimPriority {
     }
 }
 
+fn should_process_optimistically(
+    is_pessimistic: bool,
+    is_trustless: bool,
+    value: U256,
+    builder_info: &BuilderInfo,
+    slot_data: &SlotData,
+) -> bool {
+    !is_pessimistic &&
+        !is_trustless &&
+        !slot_data.registration_data.entry.preferences.disable_optimistic &&
+        builder_info.is_optimistic &&
+        value <= builder_info.collateral &&
+        (!slot_data.registration_data.entry.preferences.filtering.is_regional() ||
+            builder_info.can_process_regional_slot_optimistically())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auctioneer::validation::payment_mode_changed;
+
+    fn gloas_slot() -> SlotData {
+        SlotData {
+            bid_slot: Default::default(),
+            registration_data: Default::default(),
+            payload_attributes_map: Default::default(),
+            current_fork: ForkName::Gloas,
+            il: None,
+        }
+    }
+
+    fn optimistic_builder() -> BuilderInfo {
+        BuilderInfo {
+            collateral: U256::from(10u64.pow(18)),
+            is_optimistic: true,
+            builder_id: Some("b".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_trusted_bid_within_collateral_stays_optimistic() {
+        let slot_data = gloas_slot();
+        let value = U256::from(10u64.pow(17));
+        assert!(should_process_optimistically(
+            false,
+            false,
+            value,
+            &optimistic_builder(),
+            &slot_data
+        ));
+    }
+
+    #[test]
+    fn a_trustless_bid_is_never_optimistic() {
+        let slot_data = gloas_slot();
+        let value = U256::from(10u64.pow(17));
+        assert!(
+            !should_process_optimistically(false, true, value, &optimistic_builder(), &slot_data),
+            "our balance pays a trustless bid, so its block is simulated before it is sorted"
+        );
+    }
+
+    #[test]
+    fn a_block_hash_cannot_switch_payment_mode() {
+        assert!(payment_mode_changed(0, true), "trusted then trustless");
+        assert!(payment_mode_changed(1_000, false), "trustless then trusted");
+        assert!(!payment_mode_changed(0, false));
+        assert!(!payment_mode_changed(1_000, true));
+    }
 
     #[test]
     fn a_bid_that_would_be_served_outranks_every_other_class() {

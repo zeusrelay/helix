@@ -1084,6 +1084,11 @@ pub enum BlockValidationError {
     #[error("bid trace does not match the payload stored for block hash {block_hash:?}")]
     BidTraceMismatch { block_hash: B256 },
 
+    #[error(
+        "block hash {block_hash:?} was simulated with the other payment (trusted or trustless); submit a new block"
+    )]
+    PaymentModeChanged { block_hash: B256 },
+
     #[error("ssz_error: {0:?}")]
     SszError(SszError),
 

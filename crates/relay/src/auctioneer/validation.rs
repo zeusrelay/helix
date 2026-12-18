@@ -14,6 +14,12 @@ const MIN_DEPOSIT_AMOUNT_GWEI: u64 = 1_000_000_000;
 /// Four epochs, twice the two that consensus keeps a payment pending.
 pub(crate) const TRUSTLESS_COMMITMENT_SLOTS: u64 = 128;
 
+/// Whether a resubmitted block hash, stored with `stored_trustless_value_gwei` (0 when
+/// trusted), would now be signed with the other payment.
+pub(crate) fn payment_mode_changed(stored_trustless_value_gwei: u64, trustless_now: bool) -> bool {
+    (stored_trustless_value_gwei > 0) != trustless_now
+}
+
 impl<B: BidAdjustor> Context<B> {
     /// Whether a Gloas bid is signed trustless: trustless bids are configured and the bid is
     /// above the proposer's `max_execution_payment`, compared in whole gwei as the builder does.
@@ -180,6 +186,17 @@ impl<B: BidAdjustor> Context<B> {
                     None => return Err(BlockValidationError::ExecutionPaymentAboveMax { got, max }),
                 }
             }
+        }
+
+        // The simulator answers a block hash it has seen from its cache, and a trusted block
+        // pays the proposer while a trustless one pays the recovery address: a block simulated
+        // under one payment must not be served under the other.
+        if let Some(stored) = self.gloas_payloads.get(&bid_trace.block_hash) &&
+            payment_mode_changed(stored.trustless_value_gwei, self.is_trustless(bid_trace))
+        {
+            return Err(BlockValidationError::PaymentModeChanged {
+                block_hash: bid_trace.block_hash,
+            });
         }
 
         if *payload.prev_randao() != payload_attributes.prev_randao {
