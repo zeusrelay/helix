@@ -57,6 +57,8 @@ pub struct SlotDuties {
 struct ProposerDuties {
     entries: Vec<BuilderGetValidatorsResponse>,
     max_execution_payments: FxHashMap<(BlsPublicKeyBytes, u64), u64>,
+    /// Stands in for a proposer that sent none, see `GloasP2pBidsConfig`.
+    default_max_execution_payment: Option<u64>,
 }
 
 impl ProposerDuties {
@@ -65,7 +67,8 @@ impl ProposerDuties {
             entry.preferences.max_execution_payment = self
                 .max_execution_payments
                 .get(&(entry.entry.message.pubkey, entry.slot.as_u64()))
-                .copied();
+                .copied()
+                .or(self.default_max_execution_payment);
         }
         match serde_json::to_vec(&self.entries) {
             Ok(duty_bytes) => Some(Bytes::from(duty_bytes)),
@@ -155,6 +158,12 @@ impl CurrentSlotInfo {
         *self.proposer_duties_response.write() = duties.serialize();
     }
 
+    /// Builders must see the `max_execution_payment` the auctioneer bids against. Set before
+    /// the first duties arrive, which is when the response is first written.
+    pub fn set_default_max_execution_payment(&self, max: Option<u64>) {
+        self.proposer_duties.write().default_max_execution_payment = max;
+    }
+
     pub fn handle_new_payload_attributes(&self, payload_attributes: PayloadAttributesUpdate) {
         let head_slot = self.head_slot().as_u64();
 
@@ -177,5 +186,53 @@ impl CurrentSlotInfo {
 
         all_payload_attributes.retain(|_, value| value.slot >= head_slot);
         all_payload_attributes.insert(*payload_attributes_key, payload_attributes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn duty(slot: u64, byte: u8) -> BuilderGetValidatorsResponseEntry {
+        let mut duty =
+            BuilderGetValidatorsResponseEntry { slot: Slot::new(slot), ..Default::default() };
+        duty.entry.registration.message.pubkey = BlsPublicKeyBytes::repeat_byte(byte);
+        duty
+    }
+
+    fn served_max_execution_payments(info: &CurrentSlotInfo) -> Vec<Option<u64>> {
+        let body = info.proposer_duties_response().expect("duties are served");
+        let served: Vec<BuilderGetValidatorsResponse> = serde_json::from_slice(&body).unwrap();
+        served.iter().map(|entry| entry.preferences.max_execution_payment).collect()
+    }
+
+    fn with_duties(default: Option<u64>) -> CurrentSlotInfo {
+        let info = CurrentSlotInfo::new();
+        info.set_default_max_execution_payment(default);
+        info.handle_new_slot(
+            SlotDuties {
+                slot: Slot::new(100),
+                next_duty: None,
+                new_duties: Some(vec![duty(101, 1), duty(102, 2)]),
+            },
+            &ChainInfo::default(),
+        );
+        info
+    }
+
+    #[test]
+    fn a_proposer_without_preferences_shows_none_unless_a_default_stands_in() {
+        let info = with_duties(None);
+        assert_eq!(served_max_execution_payments(&info), vec![None, None]);
+
+        let info = with_duties(Some(0));
+        assert_eq!(served_max_execution_payments(&info), vec![Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn a_proposers_own_max_execution_payment_beats_the_default() {
+        let info = with_duties(Some(0));
+        info.set_max_execution_payment(BlsPublicKeyBytes::repeat_byte(2), 102, 7);
+        assert_eq!(served_max_execution_payments(&info), vec![Some(0), Some(7)]);
     }
 }

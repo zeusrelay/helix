@@ -179,6 +179,9 @@ impl HousekeeperTile {
         auctioneer: AuctioneerHandle,
     ) -> (Self, CurrentSlotInfo) {
         let curr_slot_info = CurrentSlotInfo::new();
+        curr_slot_info.set_default_max_execution_payment(
+            config.gloas_p2p_bids.default_max_execution_payment(),
+        );
 
         let chain_head = ChainHead::new(chain_info);
 

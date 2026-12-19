@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use flux_profiler::timed;
 use helix_common::{BuilderInfo, ForkKey, PayloadAttributesUpdate, is_local_dev};
-use helix_types::{BidTrace, BlockValidationError, ForkName, Submission};
+use helix_types::{BidTrace, BlockValidationError, BlsPublicKeyBytes, ForkName, Submission};
 
 use crate::auctioneer::{
     bid_adjustor::BidAdjustor,
@@ -26,9 +26,15 @@ impl<B: BidAdjustor> Context<B> {
     /// Validation has already capped it.
     pub fn is_trustless(&self, bid_trace: &BidTrace) -> bool {
         self.config.gloas_trustless.is_some() &&
-            self.builder_preferences
-                .max_execution_payment(&bid_trace.proposer_pubkey, bid_trace.slot)
+            self.max_execution_payment(&bid_trace.proposer_pubkey, bid_trace.slot)
                 .is_some_and(|max| execution_payment_gwei(bid_trace.value) > max)
+    }
+
+    /// The proposer's `max_execution_payment`, else the one `gloas_p2p_bids` stands in for it.
+    pub fn max_execution_payment(&self, proposer: &BlsPublicKeyBytes, slot: u64) -> Option<u64> {
+        self.builder_preferences
+            .max_execution_payment(proposer, slot)
+            .or(self.config.gloas_p2p_bids.default_max_execution_payment())
     }
 
     /// What our balance can still back, per `can_builder_cover_bid`: the balance less
@@ -166,9 +172,8 @@ impl<B: BidAdjustor> Context<B> {
             });
         }
 
-        if let Some(max) = self
-            .builder_preferences
-            .max_execution_payment(&bid_trace.proposer_pubkey, self.bid_slot.as_u64())
+        if let Some(max) =
+            self.max_execution_payment(&bid_trace.proposer_pubkey, self.bid_slot.as_u64())
         {
             let got = execution_payment_gwei(bid_trace.value);
             if got > max {

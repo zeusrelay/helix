@@ -465,7 +465,7 @@ impl<B: BidAdjustor> Context<B> {
     pub fn handle_merge_response(&mut self, response: &BlockMergeResponse) -> bool {
         let block_hash = response.execution_payload.block_hash;
         if let Some(base) = self.gloas_payloads.get(&response.base_block_hash).cloned() {
-            let max = self.builder_preferences.max_execution_payment(
+            let max = self.max_execution_payment(
                 &base.submission.bid_trace().proposer_pubkey,
                 self.bid_slot.as_u64(),
             );

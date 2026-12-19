@@ -137,11 +137,29 @@ pub struct GloasP2pBidsConfig {
     /// How long after its slot starts a bid is still published.
     #[serde(default = "default_u64::<500>")]
     pub grace_after_slot_start_ms: u64,
+    /// A proposer that sent us no `max_execution_payment` is bid as if it were 0, and
+    /// `getValidators` says so: every bid for its slot is trustless, so its block must pay
+    /// `gloas_trustless.recovery_address`. Without this only proposers that sent builder
+    /// preferences, and are outbid above them, get a gossiped bid.
+    #[serde(default)]
+    pub trustless_without_preferences: bool,
 }
 
 impl Default for GloasP2pBidsConfig {
     fn default() -> Self {
-        Self { enabled: false, min_interval_ms: 250, grace_after_slot_start_ms: 500 }
+        Self {
+            enabled: false,
+            min_interval_ms: 250,
+            grace_after_slot_start_ms: 500,
+            trustless_without_preferences: false,
+        }
+    }
+}
+
+impl GloasP2pBidsConfig {
+    /// The `max_execution_payment` that stands in for one the proposer did not send.
+    pub fn default_max_execution_payment(&self) -> Option<u64> {
+        (self.enabled && self.trustless_without_preferences).then_some(0)
     }
 }
 
@@ -1062,6 +1080,16 @@ mod tests {
         assert!(config.validate_gloas_p2p_bids().is_ok());
         config.gloas_p2p_bids.min_interval_ms = 0;
         assert!(config.validate_gloas_p2p_bids().is_err());
+    }
+
+    #[test]
+    fn a_missing_max_execution_payment_stays_missing_unless_asked() {
+        let mut p2p = GloasP2pBidsConfig::default();
+        assert_eq!(p2p.default_max_execution_payment(), None);
+        p2p.trustless_without_preferences = true;
+        assert_eq!(p2p.default_max_execution_payment(), None, "only while gossiping");
+        p2p.enabled = true;
+        assert_eq!(p2p.default_max_execution_payment(), Some(0));
     }
 
     #[test]
