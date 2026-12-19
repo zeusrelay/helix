@@ -8,7 +8,7 @@ use crate::{
     auctioneer::{
         bid_adjustor::BidAdjustor,
         context::Context,
-        types::{GetExecutionPayloadBidResult, ServedGloasBid, SlotData},
+        types::{GetExecutionPayloadBidResult, GloasPayload, ServedGloasBid, SlotData},
     },
 };
 
@@ -21,15 +21,7 @@ impl<B: BidAdjustor> Context<B> {
         res_tx: oneshot::Sender<GetExecutionPayloadBidResult>,
     ) {
         let result = check_execution_payload_bid_liveness(&params, slot_data).and_then(|fork| {
-            let best_block_hash =
-                self.bid_sorter.get_header(&fork).ok_or(ProposerApiError::NoBidPrepared)?;
-            let entry =
-                self.gloas_payloads.get(&best_block_hash).ok_or(ProposerApiError::NoBidPrepared)?;
-            let merged = self
-                .block_merger
-                .gloas_header(entry)
-                .and_then(|block_hash| self.gloas_payloads.get(&block_hash));
-            let served = merged.unwrap_or(entry);
+            let served = self.best_gloas_bid(&fork).ok_or(ProposerApiError::NoBidPrepared)?;
             let trace = served.submission.bid_trace();
             if last_sent == Some((trace.block_hash, trace.value)) {
                 return Err(ProposerApiError::BidUnchanged);
@@ -43,6 +35,17 @@ impl<B: BidAdjustor> Context<B> {
             })
         });
         let _ = res_tx.send(result);
+    }
+
+    /// The entry a bid for `fork` is signed from right now: the top bid, or the block merged
+    /// onto it. Served and gossiped bids both come from here, so they follow the same rules.
+    pub(super) fn best_gloas_bid(&self, fork: &ForkKey) -> Option<&GloasPayload> {
+        let entry = self.gloas_payloads.get(&self.bid_sorter.get_header(fork)?)?;
+        let merged = self
+            .block_merger
+            .gloas_header(entry)
+            .and_then(|block_hash| self.gloas_payloads.get(&block_hash));
+        Some(merged.unwrap_or(entry))
     }
 }
 
