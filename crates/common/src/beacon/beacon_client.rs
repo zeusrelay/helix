@@ -25,6 +25,8 @@ const CONSENSUS_VERSION_HEADER: &str = "eth-consensus-version";
 const BLOB_DATA_INCLUDED_HEADER: &str = "eth-blob-data-included";
 const PUBLISH_BLOCK_TIMEOUT: Duration = Duration::from_secs(4);
 const GET_TIMEOUT: Duration = Duration::from_secs(5);
+/// A bid is worth nothing once its slot has been proposed.
+const PUBLISH_BID_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct BeaconClient {
@@ -164,6 +166,27 @@ impl BeaconClient {
         Ok(self.http.send_to(&target, addr, req)?.with_timeout(PUBLISH_BLOCK_TIMEOUT))
     }
 
+    /// Starts publishing a `SignedExecutionPayloadBid` SSZ-encoded, so the node runs gossip
+    /// validation on it and broadcasts it to the `execution_payload_bid` topic. A 400 carries the
+    /// reason gossip validation refused it. `addr` is resolved beforehand, as for envelopes.
+    /// <https://github.com/ethereum/beacon-APIs/blob/master/apis/beacon/execution_payload/bid.yaml>
+    pub fn send_execution_payload_bid(
+        &self,
+        addr: SocketAddr,
+        signed_bid: Bytes,
+        fork: ForkName,
+    ) -> Result<PendingResponse, BeaconClientError> {
+        let target = self.config.url.join("eth/v1/beacon/execution_payload_bids")?;
+        let req = Request::builder()
+            .method("POST")
+            .uri(&target[Position::BeforePath..Position::AfterQuery])
+            .header("host", target.host_str().unwrap_or_default())
+            .header(CONSENSUS_VERSION_HEADER, fork.to_string())
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(Full::new(signed_bid))?;
+        Ok(self.http.send_to(&target, addr, req)?.with_timeout(PUBLISH_BID_TIMEOUT))
+    }
+
     pub fn envelope_outcome(status: u16, body: &[u8]) -> Result<u16, BeaconClientError> {
         match status {
             200 => Ok(200),
@@ -237,6 +260,38 @@ mod tests {
             }
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn publish_execution_payload_bid_sends_ssz_with_the_fork_header() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/eth/v1/beacon/execution_payload_bids")
+                .header("eth-consensus-version", "gloas")
+                .header("content-type", "application/octet-stream")
+                .body("bid");
+            then.status(400).json_body(serde_json::json!({
+                "code": 400,
+                "message": "bid failed gossip verification: BidNotHighest"
+            }));
+        });
+
+        let client = test_client(Url::parse(&server.url("/")).unwrap());
+        let addr = HttpClient::resolve(&client.config.url).unwrap();
+        let mut pending = client
+            .send_execution_payload_bid(addr, Bytes::from_static(b"bid"), ForkName::Gloas)
+            .unwrap();
+        let (status, body) = loop {
+            if let Poll::Ready(res) = pending.poll_bytes() {
+                break res.unwrap();
+            }
+            std::thread::yield_now();
+        };
+
+        mock.assert();
+        assert_eq!(status, 400);
+        assert!(String::from_utf8_lossy(&body).contains("BidNotHighest"), "the reason is kept");
     }
 
     #[test]
