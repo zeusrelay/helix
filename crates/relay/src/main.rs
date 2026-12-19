@@ -120,6 +120,7 @@ async fn run(
     config.block_merging_config.validate()?;
     config.validate_request_auth_data()?;
     config.validate_gloas_trustless()?;
+    config.validate_gloas_p2p_bids()?;
 
     let known_validators_loaded = Arc::new(AtomicBool::default());
     let local_cache = Arc::new(LocalCache::new());

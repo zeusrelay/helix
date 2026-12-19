@@ -108,6 +108,9 @@ pub struct RelayConfig {
     /// block pays the proposer `execution_payment`.
     #[serde(default)]
     pub gloas_trustless: Option<GloasTrustlessConfig>,
+    /// Gloas trustless bids gossiped through the beacon nodes. Off by default.
+    #[serde(default)]
+    pub gloas_p2p_bids: GloasP2pBidsConfig,
 }
 
 /// A Gloas submission above the proposer's `max_execution_payment` is signed with the enshrined
@@ -118,6 +121,28 @@ pub struct GloasTrustlessConfig {
     pub recovery_address: Address,
     /// Largest trustless bid, in gwei. Keep it under the builder balance that can cover a bid.
     pub max_value_gwei: u64,
+}
+
+/// Publishes the best trustless bid for each upcoming slot to the `execution_payload_bid` gossip
+/// topic through our beacon nodes, signed with the relay's builder identity, so a proposer that
+/// never asks this relay still sees it. Only trustless bids can be gossiped: consensus rejects a
+/// gossiped bid with a non-zero `execution_payment`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GloasP2pBidsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Least time between two bids for the same slot and parent.
+    #[serde(default = "default_u64::<250>")]
+    pub min_interval_ms: u64,
+    /// How long after its slot starts a bid is still published.
+    #[serde(default = "default_u64::<500>")]
+    pub grace_after_slot_start_ms: u64,
+}
+
+impl Default for GloasP2pBidsConfig {
+    fn default() -> Self {
+        Self { enabled: false, min_interval_ms: 250, grace_after_slot_start_ms: 500 }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -164,6 +189,16 @@ impl RelayConfig {
                 !trustless.recovery_address.is_zero(),
                 "gloas_trustless.recovery_address must be set"
             );
+        }
+        Ok(())
+    }
+
+    /// Gossip carries trustless bids only, which need `gloas_trustless`.
+    pub fn validate_gloas_p2p_bids(&self) -> eyre::Result<()> {
+        let p2p = &self.gloas_p2p_bids;
+        if p2p.enabled {
+            ensure!(self.gloas_trustless.is_some(), "gloas_p2p_bids needs gloas_trustless");
+            ensure!(p2p.min_interval_ms > 0, "gloas_p2p_bids.min_interval_ms must be positive");
         }
         Ok(())
     }
@@ -235,6 +270,7 @@ impl RelayConfig {
             blacklist_provider: None,
             request_auth_data: Vec::new(),
             gloas_trustless: None,
+            gloas_p2p_bids: Default::default(),
         }
     }
 }
@@ -1007,6 +1043,25 @@ mod tests {
         config.gloas_trustless =
             Some(GloasTrustlessConfig { recovery_address: Address::ZERO, max_value_gwei: 1 });
         assert!(config.validate_gloas_trustless().is_err());
+    }
+
+    #[test]
+    fn gloas_p2p_bids_are_off_unless_configured_and_need_trustless_bids() {
+        let config: GloasP2pBidsConfig = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(config, GloasP2pBidsConfig::default());
+        assert!(!config.enabled, "a deployed binary changes nothing until enabled");
+
+        let mut config = RelayConfig::empty_for_test();
+        assert!(config.validate_gloas_p2p_bids().is_ok());
+        config.gloas_p2p_bids.enabled = true;
+        assert!(config.validate_gloas_p2p_bids().is_err(), "only trustless bids can be gossiped");
+        config.gloas_trustless = Some(GloasTrustlessConfig {
+            recovery_address: Address::repeat_byte(0x6a),
+            max_value_gwei: 1,
+        });
+        assert!(config.validate_gloas_p2p_bids().is_ok());
+        config.gloas_p2p_bids.min_interval_ms = 0;
+        assert!(config.validate_gloas_p2p_bids().is_err());
     }
 
     #[test]

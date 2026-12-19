@@ -45,6 +45,7 @@ use crate::{
         block_merger::BlockMerger,
         builder_preferences::BuilderPreferencesStore,
         gloas_payload::EnvelopeReveal,
+        p2p_bids::P2pBids,
         seen_blocks::SeenBlocks,
         types::{
             GloasPayload, PayloadEntry, PendingPayload, QuarantinedPayload, SlotData,
@@ -152,6 +153,7 @@ pub struct Context<B: BidAdjustor> {
     /// `(slot, gwei)` of blocks that named a trustless bid of ours: consensus holds these
     /// against our balance as pending payments until they are withdrawn.
     pub trustless_committed: std::collections::VecDeque<(u64, u64)>,
+    pub p2p_bids: P2pBids,
 }
 
 const EXPECTED_PAYLOADS_PER_SLOT: usize = 5000;
@@ -189,6 +191,7 @@ impl<B: BidAdjustor> Context<B> {
         };
 
         let block_merger = BlockMerger::new(0, cache.clone(), config.clone());
+        let p2p_bids = P2pBids::new(config.gloas_p2p_bids.clone());
 
         let slot_context = SlotContext {
             bid_slot: Slot::new(0),
@@ -246,6 +249,7 @@ impl<B: BidAdjustor> Context<B> {
             beacon_client,
             seen_blocks: SeenBlocks::default(),
             trustless_committed: Default::default(),
+            p2p_bids,
         }
     }
 
@@ -360,6 +364,7 @@ impl<B: BidAdjustor> Context<B> {
         self.block_merger.on_new_slot(bid_slot.as_u64());
         self.bid_adjustor.on_new_slot(bid_slot.as_u64());
         self.builder_preferences.on_new_slot(bid_slot.as_u64());
+        self.p2p_bids.on_new_slot(bid_slot, &self.chain_info);
         self.auctioneer_handle.clear_inflight_payloads();
         self.decoded.clear();
 
@@ -674,6 +679,41 @@ mod payload_store_tests {
 
         assert!(store.get(&hash).is_none(), "the new auction starts clean");
         assert!(store.get_for_reveal(&hash).is_some());
+    }
+
+    /// A block names a gossiped bid by its block hash, usually after the auction has moved on,
+    /// and the reveal looks the payload up by that hash: a named bid we cannot reveal still
+    /// costs our builder balance.
+    #[test]
+    fn a_gossiped_bid_is_revealable_after_the_auction_moves_on() {
+        use crate::auctioneer::p2p_bids::{
+            GossipBid,
+            tests::{identity, trustless_entry},
+        };
+
+        let chain_info = ChainInfo::default();
+        let entry =
+            trustless_entry(B256::repeat_byte(0x99), 42, alloy_primitives::Address::repeat_byte(4));
+        let mut store = PayloadStore::with_capacity(4);
+        store.insert(entry.submission.bid_trace().block_hash, entry.clone());
+
+        let bid = GossipBid::from_entry(
+            store.get(&entry.submission.bid_trace().block_hash).unwrap(),
+            &identity(35),
+            &chain_info,
+        )
+        .unwrap();
+        let _ = store.rotate(4);
+
+        let named =
+            <helix_types::SignedExecutionPayloadBid as ssz::Decode>::from_ssz_bytes(&bid.signed)
+                .unwrap()
+                .message
+                .block_hash
+                .0;
+        let revealed = store.get_for_reveal(&named).expect("the reveal finds the gossiped payload");
+        assert_eq!(revealed.bid, entry.bid);
+        assert_eq!(revealed.trustless_value_gwei, bid.value_gwei);
     }
 
     #[test]

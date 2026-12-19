@@ -9,6 +9,7 @@ mod get_header;
 mod get_payload;
 mod gloas_payload;
 mod handle;
+mod p2p_bids;
 mod seen_blocks;
 mod submit_block;
 pub(crate) mod types;
@@ -140,6 +141,13 @@ impl<B: BidAdjustor> Tile<HelixSpine> for Auctioneer<B> {
 
         self.ctx.poll_alert();
         self.ctx.poll_reveals();
+        if let State::Sorting(slot_data) = &self.state {
+            self.ctx.publish_p2p_bids(
+                slot_data.bid_slot,
+                slot_data.payload_attributes_map.keys().copied(),
+            );
+        }
+        self.ctx.poll_p2p_bids();
 
         let mut started = Vec::new();
         while let Some(done) = self.ctx.sims.next_done(&mut started) {

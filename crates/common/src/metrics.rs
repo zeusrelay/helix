@@ -618,6 +618,17 @@ lazy_static! {
     )
     .unwrap();
 
+    /// Gloas bids gossiped through our beacon nodes: `published` per bid sent, `accepted` and
+    /// `rejected` per beacon node answer, `failed` when no request could be sent, `won` per
+    /// block that named a gossiped bid.
+    pub static ref GLOAS_P2P_BIDS: IntCounterVec = register_int_counter_vec_with_registry!(
+        "gloas_p2p_bids_total",
+        "Gloas trustless bids gossiped through the beacon nodes, by outcome",
+        &["outcome"],
+        &RELAY_METRICS_REGISTRY
+    )
+    .unwrap();
+
     pub static ref MERGE_SIM: IntCounterVec = register_int_counter_vec_with_registry!(
         "block_merge_sim_total",
         "Merged block simulation results, by outcome",

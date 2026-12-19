@@ -12,6 +12,7 @@ use helix_common::{
     beacon::{MultiBeaconClient, beacon_client::BeaconClient, error::BeaconClientError},
     chain_info::ChainInfo,
     http::client::PendingResponse,
+    metrics::GLOAS_P2P_BIDS,
     utils::utcnow_ns,
 };
 use helix_database::types::SavePayloadParams;
@@ -32,6 +33,12 @@ impl<B: BidAdjustor> Context<B> {
             Recorded::New => {
                 info!(%slot, ?seen, "seen a gloas block");
                 self.note_trustless_commitment(slot, seen);
+                if self.gloas_builder_identity.builder_index() == Some(seen.bid_builder_index) &&
+                    self.p2p_bids.gossiped(&seen.bid_block_hash)
+                {
+                    GLOAS_P2P_BIDS.with_label_values(&["won"]).inc();
+                    info!(%slot, bid_block_hash = %seen.bid_block_hash, "a block named our gossiped bid");
+                }
             }
             Recorded::Repeat => {}
             Recorded::Late => {
