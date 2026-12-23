@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{Extension, extract::Path, http::HeaderMap};
 use helix_common::{
@@ -12,6 +12,42 @@ use tracing::{info, warn};
 
 use super::{ProposerApi, request_auth::verify_request_auth};
 use crate::api::{Api, proposer::error::ProposerApiError};
+
+/// How long a preference for the next epoch waits for the duty schedule. Proposers send theirs
+/// right at the epoch start, while the beacon node takes 1.7 to 2.6 s to serve the new duties
+/// (359 Hoodi epochs), and some validator clients never resend after a rejection. MEV-Boost
+/// drops the request after 3 s.
+const SCHEDULE_WAIT: Duration = Duration::from_millis(2_700);
+const SCHEDULE_POLL: Duration = Duration::from_millis(25);
+
+/// Proposer scheduled for `slot`. A Gloas slot ahead of the clock, up to the end of the next
+/// epoch, waits up to `max_wait` for the schedule to cover it; any other slot answers at once.
+async fn scheduled_proposer(
+    chain_info: &ChainInfo,
+    slot: Slot,
+    max_wait: Duration,
+    lookup: impl Fn(Slot) -> Option<BlsPublicKeyBytes>,
+) -> Option<BlsPublicKeyBytes> {
+    let scheduled = lookup(slot);
+    let current = chain_info.current_slot();
+    let slots_per_epoch = chain_info.slots_per_epoch();
+    if scheduled.is_some() ||
+        slot <= current ||
+        slot.epoch(slots_per_epoch) > current.epoch(slots_per_epoch) + 1 ||
+        !chain_info.fork_at_slot(slot).gloas_enabled()
+    {
+        return scheduled;
+    }
+
+    let deadline = tokio::time::Instant::now() + max_wait;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(SCHEDULE_POLL).await;
+        if let Some(pubkey) = lookup(slot) {
+            return Some(pubkey);
+        }
+    }
+    None
+}
 
 /// Admits a preference only for a Gloas slot whose scheduled proposer is `proposer_pubkey`.
 /// The request is signed by the path pubkey, so without the schedule anyone could sign with a
@@ -56,9 +92,13 @@ impl<A: Api> ProposerApi<A> {
         };
 
         let slot = Slot::new(request.auth.message.slot);
+        let scheduled = scheduled_proposer(&proposer_api.chain_info, slot, SCHEDULE_WAIT, |slot| {
+            proposer_api.local_cache.proposer_pubkey(slot)
+        })
+        .await;
         check_scheduled_proposer(
             &proposer_api.chain_info,
-            proposer_api.local_cache.proposer_pubkey(slot),
+            scheduled,
             proposer_api.curr_slot_info.head_slot(),
             &params.proposer_pubkey,
             slot,
@@ -146,6 +186,51 @@ mod tests {
             check(None, 1, GLOAS_EPOCH * 32 + 1),
             Err(ProposerApiError::RequestForPastSlot { .. })
         ));
+    }
+
+    /// Chain whose clock reads the first slot of `GLOAS_EPOCH`.
+    fn chain_info_at_gloas_start() -> ChainInfo {
+        let base = gloas_chain_info();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let elapsed = GLOAS_EPOCH * 32 * base.seconds_per_slot();
+        ChainInfo::new(base.spec, base.genesis_validators_root, now.as_secs() - elapsed)
+    }
+
+    /// Looks up `slot` against a schedule that covers it from `ready_after` on.
+    async fn wait_for(slot: u64, ready_after: Option<Duration>) -> (bool, Duration) {
+        let chain_info = chain_info_at_gloas_start();
+        let start = std::time::Instant::now();
+        let found =
+            scheduled_proposer(&chain_info, Slot::new(slot), Duration::from_millis(300), |_| {
+                ready_after
+                    .is_some_and(|ready| start.elapsed() >= ready)
+                    .then(|| BlsPublicKeyBytes::repeat_byte(1))
+            })
+            .await;
+        (found.is_some(), start.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_next_epoch_slot_waits_for_the_schedule() {
+        let next_epoch = (GLOAS_EPOCH + 1) * 32;
+        let (found, took) = wait_for(next_epoch + 3, Some(Duration::from_millis(100))).await;
+        assert!(found && took >= Duration::from_millis(100));
+        assert!(took < Duration::from_millis(300), "{took:?}");
+
+        // The schedule never arrives: refused as before, once the wait is over.
+        let (found, took) = wait_for(next_epoch + 3, None).await;
+        assert!(!found && took >= Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn slots_the_schedule_cannot_cover_are_answered_at_once() {
+        let first = GLOAS_EPOCH * 32;
+        for slot in [first - 1, first, first + 64, u64::MAX] {
+            let (found, took) = wait_for(slot, None).await;
+            assert!(!found && took < Duration::from_millis(100), "slot {slot}: {took:?}");
+        }
+        let (found, took) = wait_for(first + 40, Some(Duration::ZERO)).await;
+        assert!(found && took < Duration::from_millis(100), "{took:?}");
     }
 
     #[test]
