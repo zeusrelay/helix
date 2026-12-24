@@ -111,6 +111,18 @@ pub struct RelayConfig {
     /// Gloas trustless bids gossiped through the beacon nodes. Off by default.
     #[serde(default)]
     pub gloas_p2p_bids: GloasP2pBidsConfig,
+    /// Our builder registry entry, assumed until the beacon node can report it. The registry only
+    /// exists from the first Gloas block, so without this the relay cannot bid for that block.
+    #[serde(default)]
+    pub gloas_initial_builder: Option<GloasInitialBuilder>,
+}
+
+/// Where the fork will place our pending `0xB0` deposit: builders are onboarded in deposit queue
+/// order. The beacon node's answer replaces it once the head is a Gloas block.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GloasInitialBuilder {
+    pub index: u64,
+    pub balance_gwei: u64,
 }
 
 /// A Gloas submission above the proposer's `max_execution_payment` is signed with the enshrined
@@ -289,6 +301,7 @@ impl RelayConfig {
             request_auth_data: Vec::new(),
             gloas_trustless: None,
             gloas_p2p_bids: Default::default(),
+            gloas_initial_builder: None,
         }
     }
 }

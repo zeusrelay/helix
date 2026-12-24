@@ -144,6 +144,11 @@ async fn run(
     let relay_signing_context = Arc::new(RelaySigningContext::new(keypair, chain_info.clone()));
     let gloas_builder_identity =
         Arc::new(GloasBuilderIdentity::new(relay_signing_context.keypair.clone()));
+    if let Some(initial) = config.gloas_initial_builder {
+        info!(?initial, "assuming the relay's Gloas builder registry entry until it is read");
+        gloas_builder_identity.set_builder_index(Some(initial.index));
+        gloas_builder_identity.set_balance_gwei(initial.balance_gwei);
+    }
 
     let relay_network_api =
         RelayNetworkManager::new(config.relay_network.clone(), relay_signing_context.clone());
