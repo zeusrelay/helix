@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use helix_common::{
     ProposerDuty, ValidatorPreferences,
     api::{
@@ -19,9 +21,50 @@ struct Gossiped {
 #[derive(Default)]
 pub struct ProposerPreferencesStore {
     by_slot: FxHashMap<Slot, Gossiped>,
+    file: Option<PathBuf>,
+    unsaved: bool,
 }
 
 impl ProposerPreferencesStore {
+    /// Starts from what `file` kept over a restart. Nothing in it is trusted: signatures are
+    /// checked on use like any gossiped event, and passed slots go with the next slot.
+    pub fn load(file: Option<PathBuf>) -> Self {
+        let saved = file.as_deref().map_or_else(Vec::new, |path| match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<Vec<SignedProposerPreferences>>(&bytes)
+                .unwrap_or_else(|err| {
+                    tracing::warn!(%err, "ignoring unreadable proposer preferences file");
+                    Vec::new()
+                }),
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(%err, "cannot read proposer preferences file");
+                }
+                Vec::new()
+            }
+        });
+        if !saved.is_empty() {
+            tracing::info!(count = saved.len(), "loaded proposer preferences");
+        }
+        let by_slot = saved
+            .into_iter()
+            .map(|signed| (signed.message.proposal_slot, Gossiped { signed, verified: None }))
+            .collect();
+        Self { by_slot, file, unsaved: false }
+    }
+
+    /// Writes the file off the tile's thread, if anything arrived since the last time.
+    pub fn save(&mut self) {
+        let Some(path) = self.file.clone().filter(|_| std::mem::take(&mut self.unsaved)) else {
+            return;
+        };
+        let signed: Vec<_> = self.by_slot.values().map(|g| g.signed.clone()).collect();
+        std::thread::spawn(move || {
+            if let Err(err) = write_file(&path, &signed) {
+                tracing::warn!(%err, "cannot write proposer preferences file");
+            }
+        });
+    }
+
     /// The proposer may resubmit up to an epoch ahead, so a later event wins.
     pub fn process(&mut self, head: Slot, event: ProposerPreferencesEvent) {
         let signed = event.data;
@@ -29,6 +72,7 @@ impl ProposerPreferencesStore {
             return;
         }
         self.by_slot.insert(signed.message.proposal_slot, Gossiped { signed, verified: None });
+        self.unsaved = true;
     }
 
     pub fn get(&self, slot: Slot) -> Option<&ProposerPreferences> {
@@ -70,6 +114,13 @@ impl ProposerPreferencesStore {
     fn len(&self) -> usize {
         self.by_slot.len()
     }
+}
+
+/// Renamed into place, so a crash mid-write leaves the previous file.
+fn write_file(path: &Path, signed: &[SignedProposerPreferences]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(signed)?)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// Gloas has no `registerValidator`, so the entry comes from the beacon duty and the gossiped
@@ -242,6 +293,28 @@ mod tests {
         assert_eq!(prefs.fee_recipient, fee_recipient);
         assert_eq!(prefs.target_gas_limit, 45_000_000);
         assert_eq!(prefs.validator_index, 47100);
+    }
+
+    #[test]
+    fn preferences_survive_a_restart_through_the_file() {
+        let path = std::env::temp_dir().join(format!("proposer-prefs-{}.json", std::process::id()));
+        let fee_recipient = address!("00000000000000000000000000000000000000aa");
+        let mut store = ProposerPreferencesStore::load(Some(path.clone()));
+        assert_eq!(store.len(), 0, "a missing file is an empty store");
+        store.process(Slot::new(100), event(101, fee_recipient, 45_000_000));
+        store.process(Slot::new(100), event(105, fee_recipient, 45_000_000));
+        let signed: Vec<_> = store.by_slot.values().map(|g| g.signed.clone()).collect();
+        write_file(&path, &signed).unwrap();
+
+        let mut restarted = ProposerPreferencesStore::load(Some(path.clone()));
+        assert_eq!(restarted.get(Slot::new(105)), store.get(Slot::new(105)));
+        assert!(restarted.by_slot.values().all(|g| g.verified.is_none()), "verified again on use");
+        restarted.on_new_slot(Slot::new(102));
+        assert_eq!(restarted.len(), 1, "passed slots are dropped");
+
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(ProposerPreferencesStore::load(Some(path.clone())).len(), 0);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

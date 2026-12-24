@@ -226,7 +226,7 @@ impl HousekeeperTile {
             head_sse,
             payload_attr_sse,
             proposer_prefs_sse,
-            proposer_prefs: ProposerPreferencesStore::default(),
+            proposer_prefs: ProposerPreferencesStore::load(config.proposer_preferences_file.clone()),
             primev: config.primev_config.as_ref().and_then(PrimevEndpoints::resolve),
             validator_preferences: config.validator_preferences.clone(),
             il_config: config.inclusion_list.clone(),
@@ -295,6 +295,7 @@ impl HousekeeperTile {
 
         self.duties_fetch_attempt = 0;
         self.proposer_prefs.on_new_slot(slot + 1);
+        self.proposer_prefs.save();
         self.refresh_gloas_duty_feed();
 
         self.fetch_duties();

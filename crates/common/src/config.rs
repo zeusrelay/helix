@@ -115,6 +115,11 @@ pub struct RelayConfig {
     /// exists from the first Gloas block, so without this the relay cannot bid for that block.
     #[serde(default)]
     pub gloas_initial_builder: Option<GloasInitialBuilder>,
+    /// File that keeps gossiped proposer preferences across a restart. They are gossiped once, up
+    /// to an epoch ahead, so without it a restarted relay cannot bid for those proposers until the
+    /// epoch after next. Unset, they are only held in memory.
+    #[serde(default)]
+    pub proposer_preferences_file: Option<PathBuf>,
 }
 
 /// Where the fork will place our pending `0xB0` deposit: builders are onboarded in deposit queue
@@ -302,6 +307,7 @@ impl RelayConfig {
             gloas_trustless: None,
             gloas_p2p_bids: Default::default(),
             gloas_initial_builder: None,
+            proposer_preferences_file: None,
         }
     }
 }
