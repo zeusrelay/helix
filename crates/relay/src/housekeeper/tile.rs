@@ -181,6 +181,10 @@ impl HousekeeperTile {
         let curr_slot_info = CurrentSlotInfo::new();
         curr_slot_info.set_default_max_execution_payment(
             config.gloas_p2p_bids.default_max_execution_payment(),
+            chain_info
+                .spec
+                .gloas_fork_epoch
+                .map_or(Slot::new(u64::MAX), |epoch| epoch.start_slot(chain_info.slots_per_epoch())),
         );
 
         let chain_head = ChainHead::new(chain_info);

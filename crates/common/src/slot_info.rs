@@ -57,8 +57,10 @@ pub struct SlotDuties {
 struct ProposerDuties {
     entries: Vec<BuilderGetValidatorsResponse>,
     max_execution_payments: FxHashMap<(BlsPublicKeyBytes, u64), u64>,
-    /// Stands in for a proposer that sent none, see `GloasP2pBidsConfig`.
+    /// Stands in for a proposer that sent none, see `GloasP2pBidsConfig`. Holds from the first
+    /// Gloas slot: before it a builder that reads a limit would not pay the proposer.
     default_max_execution_payment: Option<u64>,
+    first_gloas_slot: Slot,
 }
 
 impl ProposerDuties {
@@ -68,7 +70,9 @@ impl ProposerDuties {
                 .max_execution_payments
                 .get(&(entry.entry.message.pubkey, entry.slot.as_u64()))
                 .copied()
-                .or(self.default_max_execution_payment);
+                .or(self
+                    .default_max_execution_payment
+                    .filter(|_| entry.slot >= self.first_gloas_slot));
         }
         match serde_json::to_vec(&self.entries) {
             Ok(duty_bytes) => Some(Bytes::from(duty_bytes)),
@@ -160,8 +164,10 @@ impl CurrentSlotInfo {
 
     /// Builders must see the `max_execution_payment` the auctioneer bids against. Set before
     /// the first duties arrive, which is when the response is first written.
-    pub fn set_default_max_execution_payment(&self, max: Option<u64>) {
-        self.proposer_duties.write().default_max_execution_payment = max;
+    pub fn set_default_max_execution_payment(&self, max: Option<u64>, first_gloas_slot: Slot) {
+        let mut duties = self.proposer_duties.write();
+        duties.default_max_execution_payment = max;
+        duties.first_gloas_slot = first_gloas_slot;
     }
 
     pub fn handle_new_payload_attributes(&self, payload_attributes: PayloadAttributesUpdate) {
@@ -207,8 +213,12 @@ mod tests {
     }
 
     fn with_duties(default: Option<u64>) -> CurrentSlotInfo {
+        with_duties_and_fork(default, 0)
+    }
+
+    fn with_duties_and_fork(default: Option<u64>, first_gloas_slot: u64) -> CurrentSlotInfo {
         let info = CurrentSlotInfo::new();
-        info.set_default_max_execution_payment(default);
+        info.set_default_max_execution_payment(default, Slot::new(first_gloas_slot));
         info.handle_new_slot(
             SlotDuties {
                 slot: Slot::new(100),
@@ -227,6 +237,12 @@ mod tests {
 
         let info = with_duties(Some(0));
         assert_eq!(served_max_execution_payments(&info), vec![Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn the_default_starts_at_the_first_gloas_slot() {
+        let info = with_duties_and_fork(Some(0), 102);
+        assert_eq!(served_max_execution_payments(&info), vec![None, Some(0)]);
     }
 
     #[test]

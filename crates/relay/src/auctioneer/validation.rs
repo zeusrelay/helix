@@ -30,11 +30,16 @@ impl<B: BidAdjustor> Context<B> {
                 .is_some_and(|max| execution_payment_gwei(bid_trace.value) > max)
     }
 
-    /// The proposer's `max_execution_payment`, else the one `gloas_p2p_bids` stands in for it.
+    /// The proposer's `max_execution_payment`, else the one `gloas_p2p_bids` stands in for it in
+    /// a Gloas slot. Earlier slots have no trustless bids, so no limit applies to them.
     pub fn max_execution_payment(&self, proposer: &BlsPublicKeyBytes, slot: u64) -> Option<u64> {
         self.builder_preferences
             .max_execution_payment(proposer, slot)
-            .or(self.config.gloas_p2p_bids.default_max_execution_payment())
+            .or_else(|| {
+                self.config.gloas_p2p_bids.default_max_execution_payment().filter(|_| {
+                    self.chain_info.fork_at_slot(slot.into()) == helix_types::ForkName::Gloas
+                })
+            })
     }
 
     /// What our balance can still back, per `can_builder_cover_bid`: the balance less
